@@ -1,14 +1,43 @@
+# PostgreSQL, used by umami (k3s demo cluster) and other apps.
+# Credentials come from .env (PG_USER / PG_PASSWORD), data lives in /home/einverne/pgdata.
+# Port 5432 is restricted to cluster nodes by /usr/local/sbin/postgres-5432-firewall.sh (DOCKER-USER chain).
+name: postgresql
+
 services:
   db:
-    image: postgres
-    restart: always
+    # Pin minor version + digest. Minor upgrade: change tag/digest and `docker compose up -d`.
+    # Major upgrade (19+) needs pg_upgrade or dump/restore, do not just bump the tag.
+    image: postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    container_name: postgresql
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: ${PG_USER}
-      POSTGRES_PASSWORD: ${PG_PASSWORD}
+      POSTGRES_USER: ${PG_USER:?set PG_USER in .env}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?set PG_PASSWORD in .env}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - effective_cache_size=3GB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - max_connections=100
+      - -c
+      - log_min_duration_statement=2000
+    # Bind IPv4 only: an IPv6 published port goes through docker-proxy and bypasses the DOCKER-USER allowlist.
     ports:
-      - 5432:5432
+      - "0.0.0.0:5432:5432"
+    # PostgreSQL 18+ images keep PGDATA under /var/lib/postgresql/<major>/docker, so mount the parent dir.
     volumes:
-      - pgdata:/var/lib/postgresql/data
-
-volumes:
-  pgdata:
+      - /home/einverne/pgdata:/var/lib/postgresql
+    shm_size: 256mb
+    stop_grace_period: 1m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_USER}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
