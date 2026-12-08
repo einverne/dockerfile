@@ -1,0 +1,26 @@
+---
+# Optional HTTPS front for the WebUI. Enable it in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.caddy.yml
+# Caddy gets a Let's Encrypt certificate for QB_DOMAIN (its A record must point at
+# CADDY_BIND_IP and ports 80/443 must be open). Also set QB_WEBUI_PUBLISH=127.0.0.1:8080
+# and, in qBittorrent, enable "reverse proxy support" with trusted proxies 172.16.0.0/12
+# so the WebUI login ban sees the real client IP.
+services:
+  caddy:
+    image: caddy:${CADDY_VERSION:-2.11.9-alpine}
+    container_name: caddy
+    restart: unless-stopped
+    depends_on:
+      - qbittorrent
+    environment:
+      - QB_DOMAIN=${QB_DOMAIN:?set QB_DOMAIN in .env}
+      - ACME_EMAIL=${ACME_EMAIL:?set ACME_EMAIL in .env}
+    ports:
+      # Bind to the public IP only: `tailscale serve` may already hold 443 on the tailnet IP
+      - ${CADDY_BIND_IP:?set CADDY_BIND_IP in .env}:80:80
+      - ${CADDY_BIND_IP}:443:443
+      - ${CADDY_BIND_IP}:443:443/udp
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CADDY_DATA_PATH:?set CADDY_DATA_PATH in .env}/data:/data
+      - ${CADDY_DATA_PATH}/config:/config

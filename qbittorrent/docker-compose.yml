@@ -1,7 +1,10 @@
 ---
+# Per-host settings live in .env (copy from `env`). Defaults keep the original layout,
+# so a host whose .env only sets QB_DATA_PATH behaves exactly as before.
 services:
   qbittorrent:
-    image: lscr.io/linuxserver/qbittorrent:5.2.4
+    # Pin per host in .env: PT trackers whitelist client versions
+    image: lscr.io/linuxserver/qbittorrent:${QB_VERSION:-5.2.4}
     container_name: qbittorrent
     restart: unless-stopped
     environment:
@@ -12,11 +15,15 @@ services:
       - TORRENTING_PORT=49153
     volumes:
       - ${QB_DATA_PATH}/config:/config
-      # QB_DOWNLOADS_PATH lets existing data stay where it is; defaults to the old layout
-      - ${QB_DOWNLOADS_PATH:-${QB_DATA_PATH}/downloads}:/downloads
+      # QB_DOWNLOADS_PATH lets existing data stay where it is; defaults to the old layout.
+      # QB_DOWNLOADS_MOUNT keeps the same path inside the container when torrents were
+      # added with absolute save paths (e.g. migrated from rTorrent).
+      - ${QB_DOWNLOADS_PATH:-${QB_DATA_PATH}/downloads}:${QB_DOWNLOADS_MOUNT:-/downloads}
       - ${QB_DATA_PATH}/watch:/watch
     ports:
       - 49153:49153
       - 49153:49153/udp
-      - 8080:8080
+      # Set QB_WEBUI_PUBLISH=127.0.0.1:8080 when the WebUI sits behind Caddy or
+      # `tailscale serve`; the WebUI is plain HTTP and Docker ports bypass ufw.
+      - ${QB_WEBUI_PUBLISH:-8080}:8080
       #- 6881:6881/udp

@@ -1,5 +1,18 @@
 PUID=1000
 PGID=1000
 QB_DATA_PATH=~/qbittorrent/
+# Optional: pin the image tag (default 5.2.4)
+# QB_VERSION=5.3.1_v2.1.3-ls492
 # Optional: keep downloads outside QB_DATA_PATH (default ${QB_DATA_PATH}/downloads)
 # QB_DOWNLOADS_PATH=/path/to/downloads
+# Optional: mount point inside the container (default /downloads)
+# QB_DOWNLOADS_MOUNT=/path/to/downloads
+# Optional: where the WebUI port is published (default 8080 on all interfaces)
+# QB_WEBUI_PUBLISH=127.0.0.1:8080
+
+# Optional HTTPS front (Caddy), see docker-compose.caddy.yml
+# COMPOSE_FILE=docker-compose.yml:docker-compose.caddy.yml
+# QB_DOMAIN=qb.example.com
+# ACME_EMAIL=you@example.com
+# CADDY_BIND_IP=203.0.113.10
+# CADDY_DATA_PATH=/home/user/caddy
