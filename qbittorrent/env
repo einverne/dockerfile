@@ -1,4 +1,5 @@
 PUID=1000
 PGID=1000
 QB_DATA_PATH=~/qbittorrent/
-
+# Optional: keep downloads outside QB_DATA_PATH (default ${QB_DATA_PATH}/downloads)
+# QB_DOWNLOADS_PATH=/path/to/downloads
