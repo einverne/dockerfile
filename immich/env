@@ -1,19 +1,9 @@
-# You can find documentation for all the supported env variables at https://immich.app/docs/install/environment-variables
-
-# The location where your uploaded files are stored
-UPLOAD_LOCATION=./library
-
-# The Immich version to use. You can pin this to a specific version like "v1.71.0"
-IMMICH_VERSION=release
-
-# Connection secrets for postgres and typesense. You should change these to random passwords
-TYPESENSE_API_KEY=some-random-text
+# Copy to .env and change DB_PASSWORD
+# Docs: https://docs.immich.app/install/environment-variables
+TZ=Asia/Shanghai
+# Pin a specific version, upgrade by reading the release notes first
+IMMICH_VERSION=v3.4.2
+# Only A-Za-z0-9, no special characters
 DB_PASSWORD=postgres
-
-# The values below this line do not need to be changed
-###################################################################################
-DB_HOSTNAME=immich_postgres
 DB_USERNAME=postgres
 DB_DATABASE_NAME=immich
-
-REDIS_HOSTNAME=immich_redis
