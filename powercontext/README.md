@@ -2,7 +2,7 @@
 
 [PowerContext](https://github.com/oceanbase/powercontext) 是 OceanBase 开源的 AI 记忆与上下文运行时，这里用 Docker 自托管。
 
-当前状态：v1.4.1，Basic 模式（未配置 Generation / Embedding 模型），只做显式保存和全文检索召回。
+当前状态：v1.4.1，已配置 Embedding（宿主机 Ollama 的 `qwen3-embedding:0.6b`），支持全文、向量和混合检索；未配置 Generation 模型，不会自动从对话中提炼记忆，只做显式保存。
 
 ## 架构
 
@@ -10,6 +10,8 @@
 Claude Code / CLI ──HTTPS──> Cloudflare ──> cloudflared (Tunnel)
                                               │
                                               └─> 127.0.0.1:18000 ──> 容器 :8000 ──> /data (SQLite)
+                                                                         │
+                                                                         └─> 172.31.0.1:11434 (宿主机 Ollama，Embedding)
 ```
 
 - 容器只绑定宿主机 loopback，外部访问都走 Tunnel
@@ -61,12 +63,131 @@ docker compose up -d --build
 curl -s http://127.0.0.1:18000/health/ready
 ```
 
-`status` 为 `ready` 即正常。Basic 模式下日志里的 `Inference capability notice` 是预期内的提示。
+`status` 为 `ready` 即正常。没有配置 Generation 模型时，日志里的 `Inference capability notice` 是预期内的提示。
+
+如果要启用 Embedding，最好在第一次启动之前就把下文「Embedding」一节的配置写进 `.env`。空库会直接按带向量的 schema 初始化，以后就不用做迁移。
 
 Cloudflare 侧需要两处配置：
 
 - `/etc/cloudflared/config.yml`（`~/.cloudflared/config.yml` 是它的软链接）在 404 兜底规则之前加入 `context.example.com -> http://localhost:18000`，然后 `sudo systemctl restart cloudflared`
 - DNS 为该子域名添加 CNAME，指向 tunnel 的 `<tunnel-id>.cfargotunnel.com`，开启代理
+
+## Embedding
+
+Embedding 用宿主机上 Ollama 跑的 `qwen3-embedding:0.6b`，和 Nowledge Mem 内置的是同一个模型，1024 维，输出已经归一化。容器通过 compose 网络的网关 `172.31.0.1` 访问宿主机的 Ollama。
+
+宿主机准备：
+
+```bash
+ollama pull qwen3-embedding:0.6b
+```
+
+Ollama 需要监听在容器能访问到的地址。这台机器在 `/etc/systemd/system/ollama.service.d/powercontext.conf` 里设置了：
+
+```ini
+[Service]
+Environment="OLLAMA_HOST=0.0.0.0:11434"
+Environment="OLLAMA_KEEP_ALIVE=24h"
+```
+
+`.env` 中的配置：
+
+```bash
+POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL=openai:qwen3-embedding:0.6b
+POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID=ollama-qwen3-embedding-0.6b-1024-unit
+POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION=1024
+POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_SEND_DIMENSIONS=false
+POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BASE_URL=http://172.31.0.1:11434/v1
+OPENAI_API_KEY=ollama    # Ollama 不校验，但 OpenAI provider 要求非空
+```
+
+- `MODEL` 是 Pydantic AI 的 `provider:model` 格式，第一个冒号前是 provider，后面的 `qwen3-embedding:0.6b` 整体是模型名
+- `PROFILE_ID` 是这套向量配置的标识，存进数据库后就不能变。换模型、改维度或改归一化方式时，必须换一个新的 `PROFILE_ID`，并按下文「迁移到新的 Embedding 配置」重建向量
+- 改了 `.env` 里的 Embedding 配置后直接重启，Server 会因为配置和库里的 profile 不一致而拒绝启动，这是预期内的保护
+
+在容器里测试 Ollama 是否可用：
+
+```bash
+docker exec -i powercontext python - <<'EOF'
+import json, urllib.request
+body = {"model": "qwen3-embedding:0.6b", "input": ["测试"]}
+req = urllib.request.Request("http://172.31.0.1:11434/v1/embeddings", json.dumps(body).encode(), {"Content-Type": "application/json"})
+print(len(json.load(urllib.request.urlopen(req, timeout=120))["data"][0]["embedding"]))   # 应输出 1024
+EOF
+```
+
+确认生效：`/health/ready` 的 `checks` 里有 `inference.embedding: ready`，`powercontext capabilities` 的 `Search modes` 包含 `vector, hybrid`。
+
+注意：记账 bot 也用这个 Ollama。重建向量时 Ollama 会把 CPU 跑满，这段时间其他调用会变慢。
+
+## 迁移到新的 Embedding 配置
+
+从「没有 Embedding」改成「有 Embedding」，或者换 Embedding 模型，都不能在原库上直接改，要走「导出、建新库、恢复」的流程。归档里不包含向量和 embedding 配置，恢复到新库时会按新配置重新计算向量。
+
+整个过程需要停服，记忆越多越久。1050 条记忆在纯 CPU 上重建向量大约 12 分钟。
+
+下面的命令都在 `~/dockerfile/powercontext` 下用 bash 执行。服务器的登录 shell 是 zsh，不会按空格拆分变量里的命令。另外 `docker compose run -T` 会读取标准输入，所以每条命令都要加 `</dev/null`，否则会把后面的脚本内容吃掉。
+
+先定义两个辅助函数：
+
+```bash
+# pc：在镜像里运行 powercontext CLI，绕过导出时的主机路径检查（原因见「已知问题」）
+PY='import re,sys; import powercontext.builtin.portability.bundle as b; b._ABSOLUTE_HOST_PATH=re.compile(r"(?!)"); from powercontext.cli.app import main; sys.argv[0]="powercontext"; sys.exit(main())'
+pc()  { docker compose run --rm --no-deps -T -v ~/powercontext-archive:/archive --entrypoint python powercontext -c "$PY" "$@" </dev/null; }
+# pcr：原样运行 powercontext CLI
+pcr() { docker compose run --rm --no-deps -T --entrypoint powercontext powercontext "$@" </dev/null; }
+```
+
+第一步，停服并导出。这一步 `.env` 还是旧配置：
+
+```bash
+docker compose stop
+sudo install -d -o 10001 -g 10001 -m 700 ~/powercontext-archive
+pc archive export --scope-id <scope_id> --output /archive/pc-$(date +%Y%m%d).pcb   # 每个 Scope 一个 --scope-id
+pc archive inspect /archive/pc-$(date +%Y%m%d).pcb
+```
+
+`inspect` 会列出各类记录的数量，和 `powercontext stats` 对一下。
+
+第二步，旧库改名保留，建一个空目录：
+
+```bash
+sudo mv ~/powercontext-data ~/powercontext-data.pre-migrate-$(date +%Y%m%d)
+sudo install -d -o 10001 -g 10001 -m 755 ~/powercontext-data
+```
+
+第三步，改 `.env` 写入新的 Embedding 配置，然后用 `db-migrate` 初始化带向量的 schema：
+
+```bash
+pcr server db-migrate plan --backup skip          # 记下输出里的 plan_id，确认 affected_objects 包含 *_vec 表
+pcr server db-migrate apply --plan-id <plan_id> --yes --maintenance-confirmed --backup skip --accept-no-backup
+pcr server db-migrate verify                      # state=ready, server_ready=true
+```
+
+这一步不能省。直接 `archive restore` 到一个不存在的库也能成功，但建出来的库没有登记 schema 版本，Server 启动时会报 `unknown_baseline: Schema is not registered`。
+
+第四步，恢复：
+
+```bash
+pc archive restore /archive/pc-YYYYMMDD.pcb --dry-run   # compatible=true, conflicts=0
+pc archive restore /archive/pc-YYYYMMDD.pcb --yes       # 等到 projections_ready=true
+```
+
+如果中途中断，用同一个归档重新执行 `--yes`，已经写入的记录会被跳过。
+
+第五步，启动并验证：
+
+```bash
+docker ps -aq --filter name=powercontext-powercontext-run | xargs -r docker rm -f   # 清理残留的一次性容器
+docker compose up -d
+curl -s http://127.0.0.1:18000/health/ready       # inference.embedding: ready
+```
+
+在客户端用 `powercontext stats` 核对记忆和 Source 的数量，用 `powercontext scope list` 确认默认 Scope 的 ID 没变。恢复不会创建新的默认 Scope，所以客户端不用改任何配置。
+
+回滚：停服，把新的 `~/powercontext-data` 挪走，旧目录改回原名，`.env` 换回旧配置，再启动。
+
+注意：归档不包含 Scope 绑定（workspace、session 绑定）。迁移前绑定过的项目，迁移后要重新绑定。
 
 ## 升级
 
@@ -91,7 +212,7 @@ sudo tar czf powercontext-data-$(date +%F).tar.gz -C ~ powercontext-data
 docker compose start
 ```
 
-也可以用 `powercontext archive` 导出可移植的逻辑备份。
+也可以用 `powercontext archive` 导出可移植的逻辑备份，命令见上文「迁移到新的 Embedding 配置」的第一步。归档不包含向量，从归档恢复时要重新计算。如果只是为了备份，直接打包数据目录恢复起来更快。
 
 ## 接入 Claude Code
 
@@ -155,7 +276,7 @@ powercontext doctor claude-code
 ```
 
 - `--ref` 一定要写成与 Server 相同的 tag。默认值是 `master`，会装上比 Server 新的插件，可能出现 `version_mismatch`
-- `--no-capture-prompts` 表示不把每条 prompt 存为 Source。Basic 模式没有自动提取，捕获下来的 prompt 只是原始记录；需要时可以去掉这个参数重新运行
+- `--no-capture-prompts` 表示不把每条 prompt 存为 Source。没有配置 Generation 模型时不会自动提取，捕获下来的 prompt 只是原始记录；需要时可以去掉这个参数重新运行
 - setup 会注册 marketplace，并在用户级安装插件，`server_url` 和 `capture_prompts` 写入用户级 `pluginConfigs`；重复运行是安全的
 
 ### 只在指定项目启用（可选）
@@ -215,7 +336,7 @@ powercontext scope binding set "$SCOPE_ID" --integration claude-code --kind work
 
 ### 日常用法
 
-Basic 模式下记忆不会自动提炼，靠显式操作：
+没有配置 Generation 模型时，记忆不会自动提炼，要靠显式操作。配置了 Embedding 后，`search_memory` 的 `auto` 模式会同时用上全文检索和向量检索，换一种说法也能搜到：
 
 | 场景 | 做法 |
 |---|---|
@@ -260,3 +381,9 @@ Dashboard 登录会比较浏览器 `Origin` 的 scheme 和 Server 看到的请�
 ### MCP 路径重定向
 
 `/mcp` 会 307 重定向到 `/mcp/`，插件生成的地址是不带斜杠的 `${server_url}/mcp`。手动配置 MCP 客户端时直接写 `https://context.example.com/mcp/`。
+
+### archive export 报 absolute host path
+
+`archive export` 报错 `bundle contains an absolute host path`。原因是 Claude Code 插件捕获 prompt 时，会把当前工作目录写进 Source 的 `metadata.cwd`，例如 `/Users/<name>/...`。而导出会拒绝 key 为 `cwd`、`path`、`*_directory` 之类、值为绝对路径的字段，这是为了避免分发的归档泄露主机路径。
+
+这些记录是插件自己写进去的，数据本身没有问题。上文的 `pc` 函数在调用 CLI 前，把 `powercontext.builtin.portability.bundle._ABSOLUTE_HOST_PATH` 换成一个永远不匹配的正则，只跳过这一项检查，数据原样导出。这样导出的归档里会带有主机路径，只在本机使用，不要对外分发。升级 PowerContext 后，要确认这个内部变量名有没有改。
