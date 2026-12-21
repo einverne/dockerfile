@@ -1,7 +1,7 @@
 services:
   claude-relay:
     build: .
-    image: weishaw/claude-relay-service:v1.1.315
+    image: weishaw/claude-relay-service:${CLAUDE_RELAY_VERSION:?set CLAUDE_RELAY_VERSION in .env}
     restart: always
     ports:
       - "${BIND_HOST:-0.0.0.0}:${PORT:-3000}:3000"
