@@ -16,7 +16,7 @@ services:
   # Sub2API Application
   # ===========================================================================
   sub2api:
-    image: weishaw/sub2api:latest
+    image: weishaw/sub2api:${SUB2API_VERSION:?set SUB2API_VERSION in .env}
     container_name: sub2api
     restart: unless-stopped
     ulimits:
