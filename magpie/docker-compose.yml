@@ -1,0 +1,23 @@
+services:
+  magpie:
+    image: ghcr.io/yetone/magpie:stable
+    container_name: magpie
+    restart: unless-stopped
+    command: ["web", "--addr", "0.0.0.0:3430", "--no-open"]
+    ports:
+      - "127.0.0.1:3430:3430"
+      - "192.168.2.101:3430:3430"
+      - "192.168.2.101:3425:3425"
+    environment:
+      MAGPIE_WEB_KEY: ${MAGPIE_WEB_KEY}
+      MAGPIE_WEB_URL: http://192.168.2.101:3430
+      MAGPIE_PUBLIC_URL: http://192.168.2.101:3425
+    volumes:
+      - ./magpie-data:/config
+    networks:
+      - claude-relay-network
+
+networks:
+  claude-relay-network:
+    external: true
+    name: claude-relay_claude-relay-network
